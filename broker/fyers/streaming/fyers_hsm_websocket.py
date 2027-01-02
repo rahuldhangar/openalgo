@@ -167,6 +167,7 @@ class FyersHSMWebSocket:
     MAX_RECONNECT_ATTEMPTS = 10
     BASE_RECONNECT_DELAY = 5
     MAX_RECONNECT_DELAY = 60
+    OPEN_TIMEOUT = 15  # Seconds connect() waits for the first connection
 
     # Health check settings - detect silent stalls
     HEALTH_CHECK_INTERVAL = 30  # Check every 30 seconds
@@ -961,7 +962,8 @@ class FyersHSMWebSocket:
         self.ws_thread.start()
 
         # Wait for initial connection
-        if not self._opened.wait(timeout=15):
+        opened = self._opened.wait(timeout=self.OPEN_TIMEOUT)  # disconnect() ends this wait as well
+        if not opened or not self.running:
             self.running = False
             raise ConnectionError("Failed to connect to HSM WebSocket")
 
@@ -1240,6 +1242,7 @@ class FyersHSMWebSocket:
             self.authenticated = False
             self.reconnect_enabled = False
             self._reconnect_stop_event.set()
+            self._opened.set()
 
             # Stop health check thread
             self._stop_health_check()
@@ -1290,6 +1293,17 @@ class FyersHSMWebSocket:
             self.running = False
             self.connected = False
             self.authenticated = False
+
+    def subscribed(self) -> tuple[list[str], dict[str, str]]:
+        """What this client is subscribed to, for the client that replaces it."""
+        with self.lock:
+            return list(self._pending_hsm_symbols), dict(self.symbol_mappings)
+
+    def resume(self, hsm_symbols: list[str], symbol_mappings: dict[str, str]) -> None:
+        """Subscribe to these symbols as soon as the login is accepted."""
+        with self.lock:
+            self._pending_hsm_symbols = list(hsm_symbols)
+            self.symbol_mappings.update(symbol_mappings)
 
     def subscribe_symbols(self, hsm_symbols: list[str], symbol_mappings: dict[str, str] = None):
         """
@@ -1352,6 +1366,7 @@ class FyersHSMWebSocket:
             self.authenticated = False
             self.reconnect_enabled = False
             self._reconnect_stop_event.set()
+            self._opened.set()
 
             # Force clear data structures
             if hasattr(self, "subscriptions"):

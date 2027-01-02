@@ -238,12 +238,57 @@ def test_a_client_that_came_back_by_itself_is_used_again(serve, adapter):
     assert len(adapter.built) == 1
 
 
-def test_a_client_that_gave_up_is_replaced(serve, adapter):
-    serve(b"K")
+def _stop_and_forget_the_connection(adapter):
+    """Leave the client as it is after its last try: stopped, its symbols still known."""
+    client, _ = adapter.built[-1]
+    client.running = False
+    client.ws.close()
+    client.ws_thread.join(timeout=HANG_S)
+    assert not client.ws_thread.is_alive()
+
+
+def test_a_client_that_gave_up_is_replaced_and_its_symbols_are_kept(serve, adapter, monkeypatch):
+    sent = []
+
+    def send(self, ws, chunks, paced):
+        sent.append([topic for chunk in chunks for topic in chunk])
+        return []
+
+    monkeypatch.setattr(FyersHSMWebSocket, "_send_subscription_frames", send)
+    server = serve(b"K")
     assert adapter.subject.connect() is True
-    first = adapter.built[0][0]
-    first.disconnect()
-    adapter.subject.connected = False
+    adapter.built[0][0].subscribe_symbols(["sf|nse_fo|1"], {"sf|nse_fo|1": "NFO:A"})
+    _stop_and_forget_the_connection(adapter)
+
+    server.answers = [None]  # the first replacement reaches no server
+    monkeypatch.setattr(FyersHSMWebSocket, "OPEN_TIMEOUT", 0)
+    assert adapter.subject.connect() is False
+    server.answers = [b"K"]
+    monkeypatch.setattr(FyersHSMWebSocket, "OPEN_TIMEOUT", HANG_S)
     assert adapter.subject.connect() is True
-    assert len(adapter.built) == 2
-    assert adapter.subject.ws_client is adapter.built[1][0]
+
+    assert len(adapter.built) == 3
+    assert adapter.subject.ws_client is adapter.built[2][0]
+    assert sent == [["sf|nse_fo|1"], ["sf|nse_fo|1"]], "once by the caller, once by the new client"
+    assert adapter.built[2][0].symbol_mappings == {"sf|nse_fo|1": "NFO:A"}
+
+
+def test_disconnect_also_ends_the_wait_for_the_first_connection(serve):
+    serve(None)
+    client = FyersHSMWebSocket(_token())
+    waits = _Waits(client)
+    failed = []
+
+    def connect():
+        try:
+            client.connect()
+        except ConnectionError as error:
+            failed.append(str(error))
+
+    thread = threading.Thread(target=connect)
+    thread.start()
+    waits.until_waiting()
+    client.disconnect()
+    thread.join(timeout=10)  # well below the 15 seconds connect() waits by itself
+    assert not thread.is_alive()
+    assert failed == ["Failed to connect to HSM WebSocket"]

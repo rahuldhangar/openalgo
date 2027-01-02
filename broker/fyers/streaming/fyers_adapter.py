@@ -69,6 +69,8 @@ class FyersAdapter:
         self.token_converter = FyersTokenConverter(access_token)
         self.data_mapper = FyersDataMapper()
         self.ws_client = None
+        # Symbols of a client that has stopped, until the next one takes them over
+        self._to_resume: tuple[list[str], dict[str, str]] = ([], {})
 
         # Subscription tracking
         self.active_subscriptions = {}  # symbol -> subscription_info
@@ -156,6 +158,7 @@ class FyersAdapter:
     def _start_client(self) -> None:
         """Start the one client of this adapter, in place of one that has stopped."""
         if self.ws_client is not None:
+            self._to_resume = self.ws_client.subscribed()
             self.ws_client.disconnect()
             self.ws_client = None
 
@@ -168,6 +171,7 @@ class FyersAdapter:
             on_open=self._on_open,
             on_close=self._on_close,
         )
+        client.resume(*self._to_resume)
         self.ws_client = client
         try:
             client.connect()
@@ -185,6 +189,7 @@ class FyersAdapter:
         """
         try:
             self.connected = False
+            self._to_resume = ([], {})
             if self.ws_client:
                 self.ws_client.disconnect()
                 self.ws_client = None
