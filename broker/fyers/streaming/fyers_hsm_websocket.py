@@ -193,9 +193,12 @@ class FyersHSMWebSocket:
         self._health_check_stop_event = threading.Event()
         # Set by disconnect(), so a wait between two reconnects ends at once.
         self._reconnect_stop_event = threading.Event()
-        # Connections opened since the last accepted login. The socket opening
-        # proves the network, not the login, so the two are counted apart.
-        self._opens_without_login = 0
+        # Set when a connection has opened. A refused login can close it again
+        # at once, so connect() waits for this and not for the connected flag.
+        self._opened = threading.Event()
+        # Every try since the last accepted login, refused or not reached. The
+        # delay grows with it: an opened socket proves the network, not the login.
+        self._tries_since_login = 0
 
         # Extract HSM key from token. _extract_hsm_key returns None either when
         # the JWT exp claim is in the past (logged as "Access token has
@@ -441,7 +444,7 @@ class FyersHSMWebSocket:
                     return
 
                 self.authenticated = True
-                self._opens_without_login = 0
+                self._tries_since_login = 0
                 self.logger.info("HSM authentication successful")
 
                 # Resubscribe to symbols after reconnection
@@ -879,8 +882,8 @@ class FyersHSMWebSocket:
     def _on_ws_open(self, ws):
         """Handle WebSocket open event"""
         self.connected = True
-        self.reconnect_attempts = 0  # Reset reconnect counter on successful connection
-        self._opens_without_login += 1  # Back to 0 when the login is accepted
+        self.reconnect_attempts = 0  # The server was reached; the login is judged later
+        self._opened.set()
         self._last_message_time = time.time()  # Initialize last message time
 
         self.logger.info("HSM WebSocket connected")
@@ -949,7 +952,8 @@ class FyersHSMWebSocket:
         self.running = True
         self.reconnect_enabled = True
         self.reconnect_attempts = 0
-        self._opens_without_login = 0
+        self._tries_since_login = 0
+        self._opened.clear()
         self._reconnect_stop_event.clear()
 
         # Run WebSocket in separate thread with reconnection loop
@@ -957,14 +961,7 @@ class FyersHSMWebSocket:
         self.ws_thread.start()
 
         # Wait for initial connection
-        timeout = 15
-        start_time = time.time()
-        while not self.connected and time.time() - start_time < timeout:
-            if not self.running:
-                break
-            time.sleep(0.1)
-
-        if not self.connected:
+        if not self._opened.wait(timeout=15):
             self.running = False
             raise ConnectionError("Failed to connect to HSM WebSocket")
 
@@ -1017,7 +1014,6 @@ class FyersHSMWebSocket:
 
             if self.running and self.reconnect_enabled:
                 if not self._handle_reconnect():
-                    self.logger.error("Reconnection failed - stopping HSM WebSocket")
                     break
                 # Re-read a fresh access token from the database before the loop
                 # rebuilds the WebSocketApp with the Authorization header. Without
@@ -1074,26 +1070,28 @@ class FyersHSMWebSocket:
         same growing delay, so a refused login is not repeated every few seconds.
 
         Returns:
-            True if should continue trying, False if max attempts reached
+            True if should continue trying, False if max attempts reached or
+            disconnect() was called during the wait
         """
         if self.reconnect_attempts >= self.MAX_RECONNECT_ATTEMPTS:
-            self.logger.error(f"Max reconnection attempts ({self.MAX_RECONNECT_ATTEMPTS}) reached")
+            self.logger.error(
+                f"Max reconnection attempts ({self.MAX_RECONNECT_ATTEMPTS}) reached - "
+                "stopping HSM WebSocket"
+            )
             self.running = False
             return False
 
         self.reconnect_attempts += 1
-        tries = max(self.reconnect_attempts, self._opens_without_login)
+        self._tries_since_login += 1
         delay = min(
-            self.BASE_RECONNECT_DELAY * (2 ** min(tries - 1, 10)),
+            self.BASE_RECONNECT_DELAY * (2 ** min(self._tries_since_login - 1, 10)),
             self.MAX_RECONNECT_DELAY
         )
 
         self.logger.info(
             f"HSM reconnecting in {delay}s (attempt {self.reconnect_attempts}/{self.MAX_RECONNECT_ATTEMPTS})"
         )
-        self._reconnect_stop_event.wait(delay)
-
-        return True
+        return not self._reconnect_stop_event.wait(delay)
 
     def _start_health_check(self):
         """Start health check thread to detect silent stalls"""

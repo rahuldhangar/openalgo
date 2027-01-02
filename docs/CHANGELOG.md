@@ -12,9 +12,10 @@ each fix, live in [docs/releases](releases/).
 
 - **OpenAlgo no longer opens more and more connections when Fyers refuses the
   live feed's login** (#3056). The next try came every 5 seconds without end, and
-  each failed connect left one more client running, until OpenAlgo ran out of
-  open files. The wait now grows from 5 to 60 seconds, and a client whose connect
-  failed is stopped. The next broker login is still picked up without a restart.
+  each further connect or subscribe started one more client beside it, until
+  OpenAlgo ran out of open files. One client now goes on trying, and the wait
+  grows from 5 to 60 seconds. After the next broker login prices come back
+  without a restart, within about a minute.
 
 ## [3.0.0.1] - 2027-01-02
 
