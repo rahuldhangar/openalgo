@@ -503,7 +503,9 @@ ERRORS_JSONL_START_LINES = 1000
 
 
 #: How long one process waits while the other one writes to the file or cuts it.
-ERRORS_JSONL_LOCK_TIMEOUT_S = 1
+#: A cut takes about 0.01 s. Under eventlet this wait holds up every request, so a
+#: process that hangs with the lock must not cost more than this.
+ERRORS_JSONL_LOCK_TIMEOUT_S = 0.1
 
 
 def _newest_lines(f: BinaryIO, max_bytes: int, max_lines: int | None) -> bytes:

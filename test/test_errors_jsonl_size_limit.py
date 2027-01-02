@@ -164,7 +164,9 @@ def test_a_long_traceback_keeps_its_end(tmp_path):
 #: Writes each number it is sent to the same log, through a handler of its own.
 OTHER_PROCESS = """
 import logging, sys
+from utils import logging as openalgo_logging
 from utils.logging import BoundedFileHandler
+openalgo_logging.ERRORS_JSONL_LOCK_TIMEOUT_S = 60  # not what these tests are about
 log = logging.getLogger("other")
 log.handlers, log.propagate = [BoundedFileHandler(sys.argv[1], int(sys.argv[2]))], False
 print("ready", flush=True)
@@ -177,8 +179,9 @@ for line in sys.stdin:
 
 
 @pytest.fixture
-def other_process():
+def other_process(monkeypatch):
     """Starts a second process that logs to the same file, and ends it."""
+    monkeypatch.setattr(openalgo_logging, "ERRORS_JSONL_LOCK_TIMEOUT_S", HANG_S)
     processes: list[subprocess.Popen[str]] = []
     readers: list[threading.Thread] = []
 
