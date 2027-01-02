@@ -12,10 +12,13 @@ each fix, live in [docs/releases](releases/).
 
 - **`log/errors.jsonl` stays within 10 MB while OpenAlgo runs** (#3057). It was
   cut only at a start, so on a server that runs for weeks it could fill the disk.
+  A single message or traceback in it is kept up to 32,000 characters.
 - **Docker's own log of the container is limited to five files of 50 MB** in the
-  compose files and the Docker install scripts. An existing container gets the
-  limit when it is created again, not at a restart. If you keep your own
-  `docker-compose.yaml`, add the `logging:` part to it.
+  compose files and the Docker install scripts. An update of the image alone does
+  not bring this to an existing install: download the new `docker-run` script, or
+  add the limit to the `docker-compose.yaml` that `install-docker.sh` wrote. The
+  steps, and what to do when `git pull` refuses because of that file, are in the
+  [Docker install guide](../install/Docker-install-readme.md#limit-dockers-own-log).
 
 ## [3.0.0.1] - 2027-01-02
 

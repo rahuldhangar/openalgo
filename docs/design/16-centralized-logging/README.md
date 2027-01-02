@@ -105,10 +105,8 @@ def setup_logging():
         root_logger.addHandler(file_handler)
 
     # JSON error log - always active, ERROR and above, log/errors.jsonl
-    json_handler = logging.FileHandler(filename=str(errors_file), encoding="utf-8")
-    json_handler.setLevel(logging.ERROR)
-    json_handler.setFormatter(JSONErrorFormatter())
-    json_handler.addFilter(sensitive_filter)
+    # Cut to its last 1000 entries here, and kept within 10 MB by BoundedFileHandler
+    json_handler = errors_jsonl_handler(errors_file, sensitive_filter)
     root_logger.addHandler(json_handler)
 
 
@@ -142,6 +140,8 @@ chatter stays out of the console.
 entries. While OpenAlgo runs, `BoundedFileHandler` cuts it to its newest 5 MB each time it
 passes 10 MB, so an error that repeats for weeks cannot fill the disk. The cut is made in
 place, because the web server and the live feed are two processes that hold the file open.
+`errors.jsonl.lock` lets one process at a time write or cut. A message, and a traceback, is
+kept up to 32,000 characters, so one huge broker answer cannot push out the other entries.
 
 On Docker everything that goes to the console is also kept by Docker itself. The compose
 files and `install/docker-run` limit that to five files of 50 MB. An existing container gets

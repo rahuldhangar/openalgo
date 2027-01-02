@@ -384,6 +384,44 @@ openalgo-status
 sudo docker compose exec web python /app/upgrade/migrate_all.py
 ```
 
+### Limit Docker's own log
+
+Docker keeps everything the container prints, without a limit unless one is set. New
+installs limit it to five files of 50 MB. An existing install needs these steps once.
+
+**Started with `docker-run.sh` or `docker-run.bat`:** download the script again with the
+command from the top of this guide, in the same folder, then run `./docker-run.sh restart`
+(Windows: `docker-run.bat restart`).
+
+**Installed with `install-docker.sh`:** the installer wrote its own `docker-compose.yaml`, so
+`git pull` can refuse with "Your local changes to the following files would be overwritten".
+Keep your file, pull, and put it back:
+
+```bash
+cd /opt/openalgo
+sudo cp docker-compose.yaml docker-compose.mine.yaml
+sudo git checkout -- docker-compose.yaml
+sudo git pull origin main
+sudo cp docker-compose.mine.yaml docker-compose.yaml
+```
+
+Then add this to `docker-compose.yaml`, under `openalgo:` and at the same depth as
+`restart:`. Your ports, volumes and memory settings stay as they are:
+
+```yaml
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
+```
+
+The limit applies to a container that is created with it, not after a restart:
+
+```bash
+sudo docker compose config --quiet && sudo docker compose up -d
+```
+
 ### Troubleshooting
 
 **Container not starting:**

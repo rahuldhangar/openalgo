@@ -3,12 +3,16 @@ import logging
 import os
 import re
 import sys
+import time
 import traceback
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from logging.handlers import TimedRotatingFileHandler
 from pathlib import Path
-from typing import Optional
+from typing import BinaryIO, Optional
+
+from filelock import FileLock, Timeout
 
 from utils import real_threading as _real_threading
 from utils.url_redaction import redact_url_credentials
@@ -407,6 +411,31 @@ class ColoredFormatter(logging.Formatter):
         return original_format
 
 
+#: Characters kept of a message, and of an exception, in one entry. A broker's
+#: answer can be megabytes long, and one such entry would push out all others.
+ERROR_FIELD_MAX_CHARS = 32_000
+
+
+def _start_of(text: str) -> str:
+    if len(text) <= ERROR_FIELD_MAX_CHARS:
+        return text
+    return f"{text[:ERROR_FIELD_MAX_CHARS]}...[cut, {len(text)} characters]"
+
+
+def _end_of_traceback(lines: list[str]) -> list[str]:
+    """The last lines of a traceback within the limit: they name the error."""
+    kept: list[str] = []
+    room = ERROR_FIELD_MAX_CHARS
+    for line in reversed(lines):
+        line = _start_of(line)
+        if kept and len(line) > room:
+            kept.append(f"...[cut, {len(lines) - len(kept)} earlier lines]\n")
+            break
+        kept.append(line)
+        room -= len(line)
+    return kept[::-1]
+
+
 class JSONErrorFormatter(logging.Formatter):
     """Formats ERROR+ records as single-line JSON for machine consumption.
 
@@ -421,7 +450,7 @@ class JSONErrorFormatter(logging.Formatter):
             "logger": record.name,
             "module": record.module,
             "file": f"{record.pathname}:{record.lineno}",
-            "message": record.getMessage(),
+            "message": _start_of(record.getMessage()),
         }
 
         # Capture full traceback if present
@@ -430,9 +459,9 @@ class JSONErrorFormatter(logging.Formatter):
             # exc_info itself rather than reading the exc_text the filter
             # prepared, and log/errors.jsonl is the first place CLAUDE.md tells
             # anyone to look when debugging.
-            entry["exception"] = [
-                redact_text(line) for line in traceback.format_exception(*record.exc_info)
-            ]
+            entry["exception"] = _end_of_traceback(
+                [redact_text(line) for line in traceback.format_exception(*record.exc_info)]
+            )
 
         # Capture Flask request context if available
         try:
@@ -473,44 +502,86 @@ ERRORS_JSONL_MAX_BYTES = 10 * 1024 * 1024
 ERRORS_JSONL_START_LINES = 1000
 
 
-def keep_newest_lines(path, max_bytes: int, max_lines: int | None = None) -> None:
+#: How long one process waits while the other one writes to the file or cuts it.
+ERRORS_JSONL_LOCK_TIMEOUT_S = 1
+
+
+def _newest_lines(f: BinaryIO, max_bytes: int, max_lines: int | None) -> bytes:
+    """The newest whole lines of an open log, reading no more than ``max_bytes`` of it."""
+    start = f.seek(0, os.SEEK_END) - max_bytes
+    f.seek(max(0, start - 1))
+    data = f.read()
+    if start > 0:
+        # Read from one byte earlier: a line that begins exactly at start stays whole
+        data = data.partition(b"\n")[2]
+    data = data[: data.rfind(b"\n") + 1]  # an interrupted write leaves half a line
+    if max_lines is not None:
+        data = b"".join(data.splitlines(keepends=True)[-max_lines:])
+    return data
+
+
+@contextmanager
+def _only_process_writing(path: str | Path) -> Iterator[bool]:
+    """Keep the other OpenAlgo processes off a log; False when that was not possible.
+
+    The web server and the live feed are two processes that write to
+    errors.jsonl. The wait is a real sleep, never eventlet's: a log handler is
+    called with its own real lock held, and a greenlet that gave way here would
+    leave that lock to the next one that logs, which then blocks the hub.
+    """
+    lock = FileLock(f"{path}.lock")
+    deadline = time.monotonic() + ERRORS_JSONL_LOCK_TIMEOUT_S
+    while not lock.is_locked:
+        try:
+            lock.acquire(blocking=False)
+        except Timeout:
+            if time.monotonic() >= deadline:
+                break
+            _real_threading.sleep(0.005)
+        except OSError:
+            break
+    try:
+        yield lock.is_locked
+    finally:
+        lock.release()
+
+
+def keep_newest_lines(path: str | Path, max_bytes: int, max_lines: int | None = None) -> None:
     """Cut a log to its newest whole lines: at most ``max_bytes``, at most ``max_lines``.
 
-    Reads no more than ``max_bytes``, whatever the size of the file. The file is
-    shortened in place and not replaced: the web server and the live feed are two
-    processes that hold it open, and after a replace one of them would go on
-    writing to the old file. Both append, so they continue at the new end. A line
-    written by the other process during the cut can be lost.
+    Call it inside ``_only_process_writing``. The file is shortened in place and not
+    replaced: the web server and the live feed are two processes that hold it
+    open, and after a replace one of them would go on writing to the old file.
     """
     with open(path, "r+b") as f:
-        size = f.seek(0, os.SEEK_END)
-        start = max(0, size - max_bytes)
-        f.seek(start)
-        data = f.read(max_bytes)
-        if start:
-            data = data[data.find(b"\n") + 1 :]  # the first line is cut off
-        if max_lines is not None:
-            data = b"".join(data.splitlines(keepends=True)[-max_lines:])
-        if len(data) < size:
+        data = _newest_lines(f, max_bytes, max_lines)
+        if len(data) < f.seek(0, os.SEEK_END):
             f.seek(0)
             f.write(data)
             f.truncate()
 
 
 class BoundedFileHandler(logging.FileHandler):
-    """A log file that is cut to its newest half when it passes ``max_bytes``."""
+    """A log file that is cut to its newest half when it passes ``max_bytes``.
 
-    def __init__(self, filename, max_bytes: int, encoding: str = "utf-8") -> None:
+    Several processes may write to it: each entry and each cut is made by one
+    process at a time, so a cut does not lose or split another one's entry. When
+    the other process does not let go, the entry is written and the cut is left
+    to a later one.
+    """
+
+    def __init__(self, filename: str, max_bytes: int, encoding: str = "utf-8") -> None:
         super().__init__(filename, encoding=encoding)
         self.max_bytes = max_bytes
 
     def emit(self, record: logging.LogRecord) -> None:
-        super().emit(record)
-        try:
-            if self.stream and os.fstat(self.stream.fileno()).st_size > self.max_bytes:
-                keep_newest_lines(self.baseFilename, self.max_bytes // 2)
-        except Exception:
-            self.handleError(record)
+        with _only_process_writing(self.baseFilename) as alone:
+            super().emit(record)
+            try:
+                if alone and os.path.getsize(self.baseFilename) > self.max_bytes:
+                    keep_newest_lines(self.baseFilename, self.max_bytes // 2)
+            except OSError:
+                self.handleError(record)
 
 
 def errors_jsonl_handler(path, sensitive_filter=None) -> logging.Handler:
@@ -602,7 +673,9 @@ def setup_logging():
     errors_file = errors_dir / "errors.jsonl"
     try:
         if errors_file.exists() and errors_file.stat().st_size > 0:
-            keep_newest_lines(errors_file, ERRORS_JSONL_MAX_BYTES, ERRORS_JSONL_START_LINES)
+            with _only_process_writing(errors_file) as alone:
+                if alone:
+                    keep_newest_lines(errors_file, ERRORS_JSONL_MAX_BYTES, ERRORS_JSONL_START_LINES)
     except Exception:
         pass
     json_handler = errors_jsonl_handler(errors_file, sensitive_filter)
