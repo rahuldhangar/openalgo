@@ -138,8 +138,14 @@ chatter stays out of the console.
 ### Error Log
 
 `log/errors.jsonl` is written unconditionally, independent of `LOG_TO_FILE`. It captures
-`ERROR` and above as one JSON object per line and is truncated to the last 1000 entries at
-startup so it cannot grow without bound.
+`ERROR` and above as one JSON object per line. At startup it is cut to the last 1000
+entries. While OpenAlgo runs, `BoundedFileHandler` cuts it to its newest 5 MB each time it
+passes 10 MB, so an error that repeats for weeks cannot fill the disk. The cut is made in
+place, because the web server and the live feed are two processes that hold the file open.
+
+On Docker everything that goes to the console is also kept by Docker itself. The compose
+files and `install/docker-run` limit that to five files of 50 MB. An existing container gets
+the limit when it is created again, not at a restart.
 
 ### Audit Logs
 

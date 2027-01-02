@@ -137,6 +137,12 @@ services:
 
     shm_size: ${SHM_SIZE:-512m}  # Repository Compose default; size for available RAM
 
+    logging:                      # Without this Docker keeps the output without a limit
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
+
     restart: unless-stopped
 ```
 

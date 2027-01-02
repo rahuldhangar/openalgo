@@ -331,6 +331,9 @@ do_start() {
     if docker run -d \
         --name "$CONTAINER" \
         --stop-timeout 45 \
+        --log-driver json-file \
+        --log-opt max-size=50m \
+        --log-opt max-file=5 \
         --shm-size=${SHM_SIZE_MB}m \
         -p 5000:5000 \
         -p 8765:8765 \

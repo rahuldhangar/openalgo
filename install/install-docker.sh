@@ -611,6 +611,13 @@ services:
       retries: 3
       start_period: 40s
 
+    # Docker keeps the container's output without a limit unless one is set
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
+
     restart: unless-stopped
 
 # Named volumes for data persistence with proper permissions

@@ -6,6 +6,17 @@ Each release adds a stanza here summarising what changed and who contributed.
 The full notes for a release, with commit SHAs and the reasoning behind
 each fix, live in [docs/releases](releases/).
 
+## [Unreleased]
+
+### Logs that cannot fill the disk
+
+- **`log/errors.jsonl` stays within 10 MB while OpenAlgo runs** (#3057). It was
+  cut only at a start, so on a server that runs for weeks it could fill the disk.
+- **Docker's own log of the container is limited to five files of 50 MB** in the
+  compose files and the Docker install scripts. An existing container gets the
+  limit when it is created again, not at a restart. If you keep your own
+  `docker-compose.yaml`, add the `logging:` part to it.
+
 ## [3.0.0.1] - 2027-01-02
 
 ### Security Update

@@ -466,9 +466,56 @@ class DiagnosticsLevelFilter(logging.Filter):
         return record.levelno >= logging.WARNING and getattr(record, DIAGNOSTICS, False) is True
 
 
+#: log/errors.jsonl is cut to its newest half once it passes this size. Admin,
+#: Diagnostics reads at most this much of it.
+ERRORS_JSONL_MAX_BYTES = 10 * 1024 * 1024
+#: Entries kept when OpenAlgo starts.
+ERRORS_JSONL_START_LINES = 1000
+
+
+def keep_newest_lines(path, max_bytes: int, max_lines: int | None = None) -> None:
+    """Cut a log to its newest whole lines: at most ``max_bytes``, at most ``max_lines``.
+
+    Reads no more than ``max_bytes``, whatever the size of the file. The file is
+    shortened in place and not replaced: the web server and the live feed are two
+    processes that hold it open, and after a replace one of them would go on
+    writing to the old file. Both append, so they continue at the new end. A line
+    written by the other process during the cut can be lost.
+    """
+    with open(path, "r+b") as f:
+        size = f.seek(0, os.SEEK_END)
+        start = max(0, size - max_bytes)
+        f.seek(start)
+        data = f.read(max_bytes)
+        if start:
+            data = data[data.find(b"\n") + 1 :]  # the first line is cut off
+        if max_lines is not None:
+            data = b"".join(data.splitlines(keepends=True)[-max_lines:])
+        if len(data) < size:
+            f.seek(0)
+            f.write(data)
+            f.truncate()
+
+
+class BoundedFileHandler(logging.FileHandler):
+    """A log file that is cut to its newest half when it passes ``max_bytes``."""
+
+    def __init__(self, filename, max_bytes: int, encoding: str = "utf-8") -> None:
+        super().__init__(filename, encoding=encoding)
+        self.max_bytes = max_bytes
+
+    def emit(self, record: logging.LogRecord) -> None:
+        super().emit(record)
+        try:
+            if self.stream and os.fstat(self.stream.fileno()).st_size > self.max_bytes:
+                keep_newest_lines(self.baseFilename, self.max_bytes // 2)
+        except Exception:
+            self.handleError(record)
+
+
 def errors_jsonl_handler(path, sensitive_filter=None) -> logging.Handler:
     """The handler that writes log/errors.jsonl: JSON lines, redacted, ERROR+ and marked WARNING."""
-    handler = logging.FileHandler(filename=str(path), encoding="utf-8")
+    handler = BoundedFileHandler(str(path), ERRORS_JSONL_MAX_BYTES)
     handler.setLevel(logging.WARNING)
     handler.addFilter(DiagnosticsLevelFilter())
     handler.setFormatter(JSONErrorFormatter())
@@ -549,15 +596,13 @@ def setup_logging():
 
     # JSON error log — always active, captures ERROR+ (and WARNING lines marked for
     # Diagnostics) to log/errors.jsonl
-    # Truncate to last 1000 entries on startup to prevent unbounded growth
+    # Cut to the last 1000 entries on startup; the handler limits it from then on
     errors_dir = Path(log_dir)
     errors_dir.mkdir(exist_ok=True)
     errors_file = errors_dir / "errors.jsonl"
     try:
         if errors_file.exists() and errors_file.stat().st_size > 0:
-            lines = errors_file.read_text(encoding="utf-8").splitlines()
-            if len(lines) > 1000:
-                errors_file.write_text("\n".join(lines[-1000:]) + "\n", encoding="utf-8")
+            keep_newest_lines(errors_file, ERRORS_JSONL_MAX_BYTES, ERRORS_JSONL_START_LINES)
     except Exception:
         pass
     json_handler = errors_jsonl_handler(errors_file, sensitive_filter)

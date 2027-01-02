@@ -550,6 +550,13 @@ ${MEM_LIMIT_YAML}    # Required for gthread: a stop gives open requests up to 30
       timeout: 10s
       retries: 3
       start_period: 40s
+    # Docker keeps the container's output without a limit unless one is set
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
+
     restart: unless-stopped
 
 volumes:
