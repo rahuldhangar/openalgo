@@ -120,6 +120,7 @@ class FyersAdapter:
             self.last_error = "Connection already in progress"
             return False
 
+        client = None
         try:
             self.connecting = True
             self.last_error = None
@@ -128,7 +129,7 @@ class FyersAdapter:
             # Initialize WebSocket client. Pass user_id so the client can
             # re-read a fresh access token from the database on reconnect
             # (tokens roll over daily at ~3 AM IST).
-            self.ws_client = FyersHSMWebSocket(
+            client = self.ws_client = FyersHSMWebSocket(
                 access_token=self.access_token, log_path="", user_id=self.userid
             )
 
@@ -163,6 +164,13 @@ class FyersAdapter:
             self.logger.error(f"Connection error: {e}")
             return False
         finally:
+            # The client reconnects by itself in its own thread. One that failed
+            # here has no owner any more: the caller builds a new one for its
+            # next try, so it has to be stopped or the two add up.
+            if client is not None and not self.connected:
+                client.disconnect()
+                if self.ws_client is client:
+                    self.ws_client = None
             self.connecting = False
 
     def disconnect(self, clear_mappings=True):

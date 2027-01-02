@@ -191,6 +191,11 @@ class FyersHSMWebSocket:
         # extraction call below). Without this the disconnect logged after a
         # failed init crashes with "no attribute '_health_check_stop_event'".
         self._health_check_stop_event = threading.Event()
+        # Set by disconnect(), so a wait between two reconnects ends at once.
+        self._reconnect_stop_event = threading.Event()
+        # Connections opened since the last accepted login. The socket opening
+        # proves the network, not the login, so the two are counted apart.
+        self._opens_without_login = 0
 
         # Extract HSM key from token. _extract_hsm_key returns None either when
         # the JWT exp claim is in the past (logged as "Access token has
@@ -436,6 +441,7 @@ class FyersHSMWebSocket:
                     return
 
                 self.authenticated = True
+                self._opens_without_login = 0
                 self.logger.info("HSM authentication successful")
 
                 # Resubscribe to symbols after reconnection
@@ -874,6 +880,7 @@ class FyersHSMWebSocket:
         """Handle WebSocket open event"""
         self.connected = True
         self.reconnect_attempts = 0  # Reset reconnect counter on successful connection
+        self._opens_without_login += 1  # Back to 0 when the login is accepted
         self._last_message_time = time.time()  # Initialize last message time
 
         self.logger.info("HSM WebSocket connected")
@@ -942,6 +949,8 @@ class FyersHSMWebSocket:
         self.running = True
         self.reconnect_enabled = True
         self.reconnect_attempts = 0
+        self._opens_without_login = 0
+        self._reconnect_stop_event.clear()
 
         # Run WebSocket in separate thread with reconnection loop
         self.ws_thread = threading.Thread(target=self._run_websocket, daemon=True)
@@ -1059,6 +1068,11 @@ class FyersHSMWebSocket:
         """
         Handle reconnection with exponential backoff
 
+        MAX_RECONNECT_ATTEMPTS limits the tries that reach no server. A server
+        that answers and refuses the login is tried for as long as the client
+        runs, because the next broker login can make it accept, but with the
+        same growing delay, so a refused login is not repeated every few seconds.
+
         Returns:
             True if should continue trying, False if max attempts reached
         """
@@ -1068,15 +1082,16 @@ class FyersHSMWebSocket:
             return False
 
         self.reconnect_attempts += 1
+        tries = max(self.reconnect_attempts, self._opens_without_login)
         delay = min(
-            self.BASE_RECONNECT_DELAY * (2 ** (self.reconnect_attempts - 1)),
+            self.BASE_RECONNECT_DELAY * (2 ** min(tries - 1, 10)),
             self.MAX_RECONNECT_DELAY
         )
 
         self.logger.info(
             f"HSM reconnecting in {delay}s (attempt {self.reconnect_attempts}/{self.MAX_RECONNECT_ATTEMPTS})"
         )
-        time.sleep(delay)
+        self._reconnect_stop_event.wait(delay)
 
         return True
 
@@ -1226,6 +1241,7 @@ class FyersHSMWebSocket:
             self.connected = False
             self.authenticated = False
             self.reconnect_enabled = False
+            self._reconnect_stop_event.set()
 
             # Stop health check thread
             self._stop_health_check()
@@ -1337,6 +1353,7 @@ class FyersHSMWebSocket:
             self.connected = False
             self.authenticated = False
             self.reconnect_enabled = False
+            self._reconnect_stop_event.set()
 
             # Force clear data structures
             if hasattr(self, "subscriptions"):

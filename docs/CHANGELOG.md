@@ -6,6 +6,16 @@ Each release adds a stanza here summarising what changed and who contributed.
 The full notes for a release, with commit SHAs and the reasoning behind
 each fix, live in [docs/releases](releases/).
 
+## [Unreleased]
+
+### Fyers live feed after a refused login
+
+- **OpenAlgo no longer opens more and more connections when Fyers refuses the
+  live feed's login** (#3056). The next try came every 5 seconds without end, and
+  each failed connect left one more client running, until OpenAlgo ran out of
+  open files. The wait now grows from 5 to 60 seconds, and a client whose connect
+  failed is stopped. The next broker login is still picked up without a restart.
+
 ## [3.0.0.1] - 2027-01-02
 
 ### Security Update
